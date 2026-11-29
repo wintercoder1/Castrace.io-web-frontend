@@ -16,8 +16,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(405).json({ error: { code: "method_not_allowed", message: "Only GET and HEAD are supported." } });
   }
 
+  const incoming = new URL(req.url ?? "/", "http://localhost");
+  const pathFromUrl = incoming.pathname
+    .replace(/^\/api\/casttrace(?:\/|$)/, "")
+    .split("/")
+    .filter(Boolean);
   const rawPath = req.query.path;
-  const parts = Array.isArray(rawPath) ? rawPath : rawPath ? [rawPath] : [];
+  const queryPath = Array.isArray(rawPath) ? rawPath : rawPath ? [rawPath] : [];
+  let parts: string[];
+  try {
+    parts = (pathFromUrl.length ? pathFromUrl : queryPath).map(decodeURIComponent);
+  } catch {
+    return res.status(404).json({ error: { code: "not_found", message: "Unknown API path." } });
+  }
   if (!allowedPath(parts)) {
     return res.status(404).json({ error: { code: "not_found", message: "Unknown API path." } });
   }
@@ -27,7 +38,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(503).json({ error: { code: "server_not_configured", message: "The CastTrace API key is not configured." } });
   }
 
-  const incoming = new URL(req.url ?? "/", "http://localhost");
   const upstreamUrl = new URL(`/v1/${parts.map(encodeURIComponent).join("/")}`, API_BASE);
   incoming.searchParams.forEach((value, key) => upstreamUrl.searchParams.append(key, value));
   const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
