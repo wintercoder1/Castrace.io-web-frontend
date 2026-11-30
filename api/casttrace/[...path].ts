@@ -21,11 +21,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     .replace(/^\/api\/casttrace(?:\/|$)/, "")
     .split("/")
     .filter(Boolean);
-  const rawPath = req.query.path;
-  const queryPath = Array.isArray(rawPath) ? rawPath : rawPath ? [rawPath] : [];
+  const rewrittenPath = incoming.searchParams.get("path");
   let parts: string[];
   try {
-    parts = (pathFromUrl.length ? pathFromUrl : queryPath).map(decodeURIComponent);
+    parts = rewrittenPath
+      ? rewrittenPath.split("/").filter(Boolean)
+      : pathFromUrl.map(decodeURIComponent);
   } catch {
     return res.status(404).json({ error: { code: "not_found", message: "Unknown API path." } });
   }
@@ -39,7 +40,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const upstreamUrl = new URL(`/v1/${parts.map(encodeURIComponent).join("/")}`, API_BASE);
-  incoming.searchParams.forEach((value, key) => upstreamUrl.searchParams.append(key, value));
+  incoming.searchParams.forEach((value, key) => {
+    if (key !== "path") upstreamUrl.searchParams.append(key, value);
+  });
   const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
   const etag = req.headers["if-none-match"];
   if (typeof etag === "string") headers["If-None-Match"] = etag;
