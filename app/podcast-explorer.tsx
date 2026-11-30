@@ -42,6 +42,7 @@ function Logo() {
 
 export default function PodcastExplorer() {
   const [podcasts, setPodcasts] = useState<Podcast[]>([]);
+  const [mobileStep, setMobileStep] = useState<"podcasts" | "episodes" | "transcript">("podcasts");
   const [podcast, setPodcast] = useState<Podcast | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [selected, setSelected] = useState<Episode | null>(null);
@@ -79,6 +80,7 @@ export default function PodcastExplorer() {
   const sourceOptions = selected?.transcript_sources ?? [];
 
   async function choosePodcast(item: Podcast) {
+    setMobileStep("episodes");
     setPodcast(item); setSelected(null); setPayload(null); setEpisodeQuery(""); setTranscriptQuery(""); setSource("");
     setEpisodes([]); setNextOffset(null); setEpisodeError(""); setTranscriptError(""); setLoadingEpisodes(true);
     try {
@@ -100,6 +102,7 @@ export default function PodcastExplorer() {
 
   async function openEpisode(item: Episode, requestedSource = "") {
     if (!podcast) return;
+    setMobileStep("transcript");
     setSelected(item); setPayload(null); setSource(requestedSource); setTranscriptQuery(""); setTranscriptError(""); setLoadingTranscript(true);
     try {
       const query = requestedSource ? `?source=${encodeURIComponent(requestedSource)}` : "";
@@ -137,7 +140,7 @@ export default function PodcastExplorer() {
     <section className="explorer" aria-label="Podcast explorer">
       <div className="section-heading"><div><span className="section-kicker">YOUR LISTENING, IN TEXT</span><h2>Explore the library</h2></div><div className="library-count"><strong>{podcasts.length || "—"}</strong><span>podcasts</span></div></div>
       {error && <div className="notice error-notice"><span>!</span><div><strong>We couldn’t load the podcast library.</strong><p>{error}</p></div><button onClick={() => window.location.reload()}>Try again</button></div>}
-      <div className="workspace">
+      <div className={`workspace mobile-step-${mobileStep}`}>
         <aside className="show-panel">
           <div className="panel-heading"><div><span className="panel-step">01</span><h3>Choose a podcast</h3></div><span className="small-count">{podcasts.length}</span></div>
           <form className="search-box" onSubmit={submitPodcastSearch}><span className="search-icon">⌕</span><input ref={searchInput} value={podcastQuery} onChange={(e) => setPodcastQuery(e.target.value)} placeholder="Find a podcast" aria-label="Find a podcast" />{podcastQuery && <button type="button" className="clear-search" onClick={() => setPodcastQuery("")} aria-label="Clear search">×</button>}</form>
@@ -148,7 +151,7 @@ export default function PodcastExplorer() {
         </aside>
 
         <section className="episode-panel" aria-label="Episodes">
-          <div className="panel-heading"><div><span className="panel-step">02</span><h3>{podcast ? podcast.title : "Choose an episode"}</h3></div>{podcast && <span className="small-count">{episodes.length}{nextOffset !== null ? "+" : ""}</span>}</div>
+          <div className="panel-heading"><button className="mobile-back episode-back" onClick={() => setMobileStep("podcasts")} aria-label="Back to podcasts"><span aria-hidden="true">‹</span> Podcasts</button><div><span className="panel-step">02</span><h3>{podcast ? podcast.title : "Choose an episode"}</h3></div>{podcast && <span className="small-count">{episodes.length}{nextOffset !== null ? "+" : ""}</span>}</div>
           {podcast ? <><div className="episode-toolbar"><p>Browse the latest episodes with transcripts.</p><label className="search-box episode-search"><span className="search-icon">⌕</span><input value={episodeQuery} onChange={(e) => setEpisodeQuery(e.target.value)} placeholder="Search episodes" aria-label="Search episodes" />{episodeQuery && <button type="button" className="clear-search" onClick={() => setEpisodeQuery("")} aria-label="Clear search">×</button>}</label></div>
             {episodeError && <div className="inline-error">{episodeError}</div>}
             <div className="episode-list">
@@ -158,6 +161,7 @@ export default function PodcastExplorer() {
         </section>
 
         <section className={`transcript-panel ${payload ? "has-transcript" : ""}`} aria-label="Episode transcript">
+          <button className="mobile-back transcript-back" onClick={() => setMobileStep("episodes")} aria-label="Back to episodes"><span aria-hidden="true">‹</span> Episodes</button>
           {payload ? <>
             <div className="transcript-topline"><span className="transcript-label"><span className="transcript-indicator" /> EPISODE TRANSCRIPT</span><button className="copy-button" onClick={copyTranscript}><span>{copied ? "✓" : "▢"}</span>{copied ? "Copied" : "Copy text"}</button></div>
             <h2 className="transcript-title">{payload.episode.title}</h2>
