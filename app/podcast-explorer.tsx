@@ -10,6 +10,7 @@ type Episode = {
 type Segment = { start: number; end: number; speaker: string | null; speaker_label: string | null; text: string };
 type Transcript = { source: string; word_count: number; duration_seconds: number; speakers: { name: string | null; seconds: number }[]; segments: Segment[] };
 type TranscriptPayload = { podcast: { slug: string; title: string }; episode: Episode; transcript: Transcript };
+type MainTab = "about" | "lookup" | "search";
 
 async function api<T>(path: string): Promise<T> {
   const response = await fetch(`/api/casttrace/${path}`, { cache: "no-store" });
@@ -41,6 +42,7 @@ function Logo() {
 }
 
 export default function PodcastExplorer() {
+  const [activeTab, setActiveTab] = useState<MainTab>("about");
   const [podcasts, setPodcasts] = useState<Podcast[]>([]);
   const [mobileStep, setMobileStep] = useState<"podcasts" | "episodes" | "transcript">("podcasts");
   const [podcast, setPodcast] = useState<Podcast | null>(null);
@@ -121,23 +123,26 @@ export default function PodcastExplorer() {
 
   function submitPodcastSearch(event: FormEvent) { event.preventDefault(); searchInput.current?.focus(); }
 
-  return <main className="app-shell">
+  return <main className={`app-shell page-${activeTab}`}>
     <header className="topbar">
-      <a className="brand" href="#top" aria-label="CastTrace home"><Logo /><span>casttrace</span></a>
-      <div className="topbar-note"><span className="live-dot" /> A clearer way to explore podcasts</div>
-      <a className="top-link" href="https://api.casttrace.io/healthz" target="_blank" rel="noreferrer">About CastTrace <span aria-hidden="true">↗</span></a>
+      <button className="brand brand-button" type="button" onClick={() => setActiveTab("about")} aria-label="CastTrace About"><Logo /><span>casttrace</span></button>
+      <nav className="main-nav" aria-label="Main navigation">
+        <button type="button" className={`nav-link ${activeTab === "about" ? "is-active" : ""}`} aria-current={activeTab === "about" ? "page" : undefined} onClick={() => setActiveTab("about")}>About</button>
+        <button type="button" className={`nav-link ${activeTab === "lookup" ? "is-active" : ""}`} aria-current={activeTab === "lookup" ? "page" : undefined} onClick={() => setActiveTab("lookup")}>Transcript Lookup</button>
+        <button type="button" className={`nav-link ${activeTab === "search" ? "is-active" : ""}`} aria-current={activeTab === "search" ? "page" : undefined} onClick={() => setActiveTab("search")}>Search</button>
+      </nav>
     </header>
 
-    <section className="hero" id="top">
+    {activeTab === "about" && <section className="hero" id="about" aria-label="About CastTrace">
       <div className="hero-copy">
         <div className="eyebrow"><span className="eyebrow-line" /> THE WORDS BEHIND THE AUDIO</div>
         <h1>Find the moment.<br /><span>Read the conversation.</span></h1>
         <p>Explore podcast episodes and follow every idea, one transcript at a time.</p>
       </div>
       <div className="hero-art" aria-hidden="true"><div className="art-ring ring-one" /><div className="art-ring ring-two" /><div className="art-core"><Logo /></div><span className="art-dot dot-a" /><span className="art-dot dot-b" /><span className="art-dot dot-c" /></div>
-    </section>
+    </section>}
 
-    <section className="explorer" aria-label="Podcast explorer">
+    {activeTab === "lookup" && <section className="explorer" aria-label="Transcript Lookup" id="lookup">
       <div className="section-heading"><div><span className="section-kicker">YOUR LISTENING, IN TEXT</span><h2>Explore the library</h2></div><div className="library-count"><strong>{podcasts.length || "—"}</strong><span>podcasts</span></div></div>
       {error && <div className="notice error-notice"><span>!</span><div><strong>We couldn’t load the podcast library.</strong><p>{error}</p></div><button onClick={() => window.location.reload()}>Try again</button></div>}
       <div className={`workspace mobile-step-${mobileStep}`}>
@@ -176,7 +181,10 @@ export default function PodcastExplorer() {
           </> : loadingTranscript ? <div className="transcript-loading"><div className="loading-orbit"><Logo /></div><strong>Opening the conversation…</strong><span>Loading transcript</span></div> : transcriptError ? <div className="empty-prompt"><div className="prompt-icon warning-icon">!</div><strong>Transcript unavailable</strong><p>{transcriptError}</p>{selected && <button className="retry-button" onClick={() => openEpisode(selected)}>Try again</button>}</div> : <div className="empty-prompt transcript-placeholder"><div className="page-icon"><span /><span /><span /><span /></div><strong>The conversation, in full.</strong><p>Choose an episode to read its transcript.</p><span className="prompt-step">SELECT AN EPISODE TO BEGIN →</span></div>}
         </section>
       </div>
-    </section>
-    <footer className="site-footer"><a className="footer-brand" href="#top"><Logo />casttrace</a><span>Good conversations deserve to be found.</span><span className="footer-copy">© 2026 CastTrace</span></footer>
+    </section>}
+
+    {activeTab === "search" && <section className="coming-soon-page" id="search" aria-label="Search"><h1>Coming Soon</h1></section>}
+
+    <footer className="site-footer"><button className="footer-brand footer-brand-button" type="button" onClick={() => setActiveTab("about")}><Logo />casttrace</button><span>Good conversations deserve to be found.</span><span className="footer-copy">© 2026 CastTrace</span></footer>
   </main>;
 }
