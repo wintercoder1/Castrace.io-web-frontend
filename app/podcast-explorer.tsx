@@ -11,6 +11,13 @@ type Segment = { start: number; end: number; speaker: string | null; speaker_lab
 type Transcript = { source: string; word_count: number; duration_seconds: number; speakers: { name: string | null; seconds: number }[]; segments: Segment[] };
 type TranscriptPayload = { podcast: { slug: string; title: string }; episode: Episode; transcript: Transcript };
 type MainTab = "about" | "lookup" | "search";
+type SearchDemoResult = { podcastName: string; episodeName: string; publishedAt: string; timestamp: string; matchingText: string };
+
+const searchDemoResults: SearchDemoResult[] = [
+  { podcastName: "Example Podcast", episodeName: "A Conversation About Ancient Stories", publishedAt: "Oct 14, 2026", timestamp: "12:42", matchingText: "This sample passage mentions the Nephilim during a discussion of ancient stories and how they appear in different traditions." },
+  { podcastName: "Another Example Show", episodeName: "How Old Texts Shape Modern Ideas", publishedAt: "Sep 28, 2026", timestamp: "38:16", matchingText: "Here is another illustrative match. A real result would show the transcript passage most relevant to the meaning of your question." },
+  { podcastName: "The Example Hour", episodeName: "Questions About the Ancient World", publishedAt: "Aug 3, 2026", timestamp: "1:04:09", matchingText: "A third mock excerpt demonstrates how CastTrace can return related passages even when an episode uses different wording." },
+];
 
 async function api<T>(path: string): Promise<T> {
   const response = await fetch(`/api/casttrace/${path}`, { cache: "no-store" });
@@ -52,6 +59,14 @@ export default function PodcastExplorer() {
   const [podcastQuery, setPodcastQuery] = useState("");
   const [episodeQuery, setEpisodeQuery] = useState("");
   const [transcriptQuery, setTranscriptQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchSubmitted, setSearchSubmitted] = useState(false);
+  const [searchFiltersOpen, setSearchFiltersOpen] = useState(false);
+  const [podcastPickerOpen, setPodcastPickerOpen] = useState(false);
+  const [podcastFilterQuery, setPodcastFilterQuery] = useState("");
+  const [selectedPodcastSlugs, setSelectedPodcastSlugs] = useState<string[]>([]);
+  const [searchFrom, setSearchFrom] = useState("");
+  const [searchTo, setSearchTo] = useState("");
   const [source, setSource] = useState("");
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [loadingPodcasts, setLoadingPodcasts] = useState(true);
@@ -72,6 +87,7 @@ export default function PodcastExplorer() {
   }, []);
 
   const filteredPodcasts = useMemo(() => podcasts.filter((item) => item.title.toLowerCase().includes(podcastQuery.toLowerCase())), [podcasts, podcastQuery]);
+  const filteredFilterPodcasts = useMemo(() => podcasts.filter((item) => item.title.toLowerCase().includes(podcastFilterQuery.toLowerCase())), [podcasts, podcastFilterQuery]);
   const filteredEpisodes = useMemo(() => episodes.filter((item) => `${item.title} ${item.number}`.toLowerCase().includes(episodeQuery.toLowerCase())), [episodes, episodeQuery]);
   const matchingSegments = useMemo(() => {
     if (!payload) return [];
@@ -122,6 +138,14 @@ export default function PodcastExplorer() {
   }
 
   function submitPodcastSearch(event: FormEvent) { event.preventDefault(); searchInput.current?.focus(); }
+  function submitTranscriptSearch(event: FormEvent) { event.preventDefault(); setPodcastPickerOpen(false); setSearchSubmitted(true); }
+  function togglePodcastFilter(slug: string) {
+    setSelectedPodcastSlugs((current) => current.includes(slug) ? current.filter((item) => item !== slug) : [...current, slug]);
+    setSearchSubmitted(false);
+  }
+  function clearSearchFilters() {
+    setSelectedPodcastSlugs([]); setSearchFrom(""); setSearchTo(""); setPodcastFilterQuery(""); setSearchSubmitted(false);
+  }
 
   return <main className={`app-shell page-${activeTab}`}>
     <header className="topbar">
@@ -183,7 +207,82 @@ export default function PodcastExplorer() {
       </div>
     </section>}
 
-    {activeTab === "search" && <section className="coming-soon-page" id="search" aria-label="Search"><h1>Coming Soon</h1></section>}
+    {activeTab === "search" && <section className="search-page" id="search" aria-label="Search transcripts">
+      <div className="search-page-inner">
+        <div className="search-page-heading">
+          <span className="section-kicker">SEARCH THE CONVERSATION</span>
+          <h2>Find a moment in any conversation</h2>
+          <p>Ask a question across the transcript library. All podcasts are included by default.</p>
+        </div>
+
+        <form className="search-composer" onSubmit={submitTranscriptSearch}>
+          <span className="search-icon" aria-hidden="true">⌕</span>
+          <input required value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchSubmitted(false); }} placeholder="Ask a question about something said in a podcast…" aria-label="Ask a question across podcast transcripts" />
+          {searchQuery && <button type="button" className="clear-search" onClick={() => { setSearchQuery(""); setSearchSubmitted(false); }} aria-label="Clear question">×</button>}
+          <button className="search-submit" type="submit" aria-label="Search transcripts"><span aria-hidden="true">→</span><span className="search-submit-label">Search</span></button>
+        </form>
+
+        <div className={`search-filters ${searchFiltersOpen ? "is-open" : ""}`}>
+          <div className="search-filter-bar">
+            <button type="button" className="filters-toggle" aria-expanded={searchFiltersOpen} onClick={() => { setSearchFiltersOpen((open) => !open); setPodcastPickerOpen(false); }}>
+              <span className="filters-chevron" aria-hidden="true">{searchFiltersOpen ? "⌃" : "⌄"}</span>
+              <span>{searchFiltersOpen ? "Filters" : "Add filters"}</span>
+              <span className="filter-optional">Optional</span>
+            </button>
+            <span className="filters-default-note">Searches all podcasts and dates by default</span>
+            {searchFiltersOpen && <button type="button" className="clear-filters" onClick={clearSearchFilters}>Clear filters</button>}
+          </div>
+
+          {searchFiltersOpen && <div className="search-filter-fields">
+            <div className="filter-field podcast-filter-field">
+              <label htmlFor="podcast-filter-trigger">Podcast</label>
+              <div className="podcast-picker-wrap">
+                <button id="podcast-filter-trigger" type="button" className="podcast-filter-trigger" aria-expanded={podcastPickerOpen} onClick={() => setPodcastPickerOpen((open) => !open)}>
+                  <span>{selectedPodcastSlugs.length ? `${selectedPodcastSlugs.length} podcast${selectedPodcastSlugs.length === 1 ? "" : "s"} selected` : "All podcasts"}</span><span className="picker-chevron" aria-hidden="true">⌄</span>
+                </button>
+                {podcastPickerOpen && <div className="podcast-picker" role="group" aria-label="Choose podcasts">
+                  <label className="search-box picker-search"><span className="search-icon" aria-hidden="true">⌕</span><input value={podcastFilterQuery} onChange={(event) => setPodcastFilterQuery(event.target.value)} placeholder="Find a podcast" aria-label="Find a podcast to filter by" />{podcastFilterQuery && <button type="button" className="clear-search" onClick={() => setPodcastFilterQuery("")} aria-label="Clear podcast search">×</button>}</label>
+                  <p className="picker-help">Choose one or more shows</p>
+                  <div className="podcast-filter-list">
+                    {loadingPodcasts ? <div className="empty-state">Loading podcasts…</div> : filteredFilterPodcasts.length ? filteredFilterPodcasts.map((item) => <label className="podcast-filter-option" key={item.slug}>
+                      <input type="checkbox" checked={selectedPodcastSlugs.includes(item.slug)} onChange={() => togglePodcastFilter(item.slug)} />
+                      <span className="podcast-filter-name">{item.title}</span>
+                      <small>{item.transcribed_episodes.toLocaleString()} transcripts</small>
+                    </label>) : <div className="empty-state">No podcasts match that search.</div>}
+                  </div>
+                  <div className="picker-count">Showing {filteredFilterPodcasts.length} of {podcasts.length} podcasts</div>
+                </div>}
+              </div>
+            </div>
+            <div className="filter-field date-filter-field">
+              <label>Date range</label>
+              <div className="date-inputs">
+                <label className="date-input"><span>From</span><input type="date" aria-label="Search episodes from this date" value={searchFrom} onChange={(event) => { setSearchFrom(event.target.value); setSearchSubmitted(false); }} /></label>
+                <label className="date-input"><span>To</span><input type="date" aria-label="Search episodes through this date" value={searchTo} onChange={(event) => { setSearchTo(event.target.value); setSearchSubmitted(false); }} /></label>
+              </div>
+            </div>
+            <p className="filter-range-help">Leave blank to search all podcasts and dates. A single date sets only that side of the range.</p>
+          </div>}
+        </div>
+
+        {searchSubmitted && <section className="search-results-preview" aria-label="Example search results">
+          <div className="search-results-heading"><div><span className="section-kicker">DEMO DATA</span><h3>Example matches</h3></div><span className="search-result-count">3 matches</span></div>
+          <div className="search-coming-soon" role="status">
+            <span className="coming-soon-badge">COMING SOON</span>
+            <div><strong>Full search is coming soon.</strong><p>These sample results show how relevant transcript passages will appear.</p></div>
+          </div>
+          <div className="search-results-list">
+            {searchDemoResults.map((result) => <article className="search-result-row" key={`${result.podcastName}-${result.episodeName}`}>
+              <span className="search-result-podcast">{result.podcastName}</span>
+              <h4>{result.episodeName}</h4>
+              <div className="search-result-meta"><span>{result.publishedAt}</span><i /> <span>{result.timestamp}</span></div>
+              <p>{result.matchingText}</p>
+              <span className="search-result-link" aria-disabled="true">Open transcript <span aria-hidden="true">↗</span></span>
+            </article>)}
+          </div>
+        </section>}
+      </div>
+    </section>}
 
     <footer className="site-footer"><button className="footer-brand footer-brand-button" type="button" onClick={() => setActiveTab("about")}><Logo />casttrace</button><span>Good conversations deserve to be found.</span><span className="footer-copy">© 2026 CastTrace</span></footer>
   </main>;
