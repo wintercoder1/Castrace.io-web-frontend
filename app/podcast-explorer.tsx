@@ -78,6 +78,7 @@ export default function PodcastExplorer() {
   const [transcriptError, setTranscriptError] = useState("");
   const [copied, setCopied] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
+  const podcastPickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     api<{ podcasts: Podcast[] }>("podcasts")
@@ -85,6 +86,27 @@ export default function PodcastExplorer() {
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoadingPodcasts(false));
   }, []);
+
+  useEffect(() => {
+    if (!podcastPickerOpen) return;
+
+    function closeOnOutsideClick(event: PointerEvent) {
+      if (event.target instanceof Node && !podcastPickerRef.current?.contains(event.target)) {
+        setPodcastPickerOpen(false);
+      }
+    }
+
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setPodcastPickerOpen(false);
+    }
+
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [podcastPickerOpen]);
 
   const filteredPodcasts = useMemo(() => podcasts.filter((item) => item.title.toLowerCase().includes(podcastQuery.toLowerCase())), [podcasts, podcastQuery]);
   const filteredFilterPodcasts = useMemo(() => podcasts.filter((item) => item.title.toLowerCase().includes(podcastFilterQuery.toLowerCase())), [podcasts, podcastFilterQuery]);
@@ -236,7 +258,7 @@ export default function PodcastExplorer() {
           {searchFiltersOpen && <div className="search-filter-fields">
             <div className="filter-field podcast-filter-field">
               <label htmlFor="podcast-filter-trigger">Podcast</label>
-              <div className="podcast-picker-wrap">
+              <div className="podcast-picker-wrap" ref={podcastPickerRef}>
                 <button id="podcast-filter-trigger" type="button" className="podcast-filter-trigger" aria-expanded={podcastPickerOpen} onClick={() => setPodcastPickerOpen((open) => !open)}>
                   <span>{selectedPodcastSlugs.length ? `${selectedPodcastSlugs.length} podcast${selectedPodcastSlugs.length === 1 ? "" : "s"} selected` : "All podcasts"}</span><span className="picker-chevron" aria-hidden="true">⌄</span>
                 </button>
