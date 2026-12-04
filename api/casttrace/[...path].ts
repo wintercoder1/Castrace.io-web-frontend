@@ -3,6 +3,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 const API_BASE = process.env.CASTTRACE_API_URL ?? "https://api.casttrace.io";
 
 function allowedPath(parts: string[]) {
+  if (parts.length === 1 && parts[0] === "search") return true;
   return parts[0] === "podcasts" &&
     parts.length >= 1 && parts.length <= 5 &&
     parts.every((part) => part.length > 0 && part !== "." && part !== "..") &&
@@ -50,7 +51,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const upstream = await fetch(upstreamUrl, { method: req.method, headers });
     res.status(upstream.status);
-    for (const name of ["content-type", "etag", "cache-control"]) {
+    for (const name of ["content-type", "etag", "cache-control", "retry-after"]) {
       const value = upstream.headers.get(name);
       if (value) res.setHeader(name, value);
     }

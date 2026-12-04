@@ -2,25 +2,34 @@
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
-type Podcast = { slug: string; title: string; episodes: number; transcribed_episodes: number };
-type Episode = {
-  id: string; number: number; title: string; published_at?: string; duration_seconds?: number;
+type PodcastRef = { slug: string; title: string };
+type Podcast = PodcastRef & { episodes: number; transcribed_episodes: number };
+type EpisodeRef = { id: string; number: number; title: string; published_at?: string };
+type Episode = EpisodeRef & {
+  duration_seconds?: number;
   word_count?: number; segment_count?: number; transcript_sources: string[]; speakers?: string[];
 };
 type Segment = { start: number; end: number; speaker: string | null; speaker_label: string | null; text: string };
 type Transcript = { source: string; word_count: number; duration_seconds: number; speakers: { name: string | null; seconds: number }[]; segments: Segment[] };
-type TranscriptPayload = { podcast: { slug: string; title: string }; episode: Episode; transcript: Transcript };
+type TranscriptPayload = { podcast: PodcastRef & { full_transcripts?: boolean }; episode: Episode; transcript: Transcript };
 type MainTab = "about" | "lookup" | "search";
-type SearchDemoResult = { podcastName: string; episodeName: string; publishedAt: string; timestamp: string; matchingText: string };
+type SearchResult = {
+  podcast: PodcastRef;
+  episode: EpisodeRef;
+  start: number;
+  end: number;
+  text: string;
+};
+type SearchState =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ready"; results: SearchResult[] };
 
-const searchDemoResults: SearchDemoResult[] = [
-  { podcastName: "Example Podcast", episodeName: "A Conversation About Ancient Stories", publishedAt: "Oct 14, 2026", timestamp: "12:42", matchingText: "This sample passage mentions the Nephilim during a discussion of ancient stories and how they appear in different traditions." },
-  { podcastName: "Another Example Show", episodeName: "How Old Texts Shape Modern Ideas", publishedAt: "Sep 28, 2026", timestamp: "38:16", matchingText: "Here is another illustrative match. A real result would show the transcript passage most relevant to the meaning of your question." },
-  { podcastName: "The Example Hour", episodeName: "Questions About the Ancient World", publishedAt: "Aug 3, 2026", timestamp: "1:04:09", matchingText: "A third mock excerpt demonstrates how CastTrace can return related passages even when an episode uses different wording." },
-];
+const maxSearchPodcasts = 25;
+const maxSearchCharacters = 500;
 
-async function api<T>(path: string): Promise<T> {
-  const response = await fetch(`/api/casttrace/${path}`, { cache: "no-store" });
+async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`/api/casttrace/${path}`, { cache: "no-store", signal });
   const data = await response.json().catch(() => null);
   if (!response.ok) throw new Error(data?.error?.message ?? `Request failed (${response.status})`);
   return data as T;
@@ -52,15 +61,15 @@ export default function PodcastExplorer() {
   const [activeTab, setActiveTab] = useState<MainTab>("about");
   const [podcasts, setPodcasts] = useState<Podcast[]>([]);
   const [mobileStep, setMobileStep] = useState<"podcasts" | "episodes" | "transcript">("podcasts");
-  const [podcast, setPodcast] = useState<Podcast | null>(null);
+  const [podcast, setPodcast] = useState<PodcastRef | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
-  const [selected, setSelected] = useState<Episode | null>(null);
+  const [selected, setSelected] = useState<EpisodeRef | null>(null);
   const [payload, setPayload] = useState<TranscriptPayload | null>(null);
   const [podcastQuery, setPodcastQuery] = useState("");
   const [episodeQuery, setEpisodeQuery] = useState("");
   const [transcriptQuery, setTranscriptQuery] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchSubmitted, setSearchSubmitted] = useState(false);
+  const [searchState, setSearchState] = useState<SearchState | null>(null);
   const [searchFiltersOpen, setSearchFiltersOpen] = useState(false);
   const [podcastPickerOpen, setPodcastPickerOpen] = useState(false);
   const [podcastFilterQuery, setPodcastFilterQuery] = useState("");
@@ -68,6 +77,7 @@ export default function PodcastExplorer() {
   const [searchFrom, setSearchFrom] = useState("");
   const [searchTo, setSearchTo] = useState("");
   const [source, setSource] = useState("");
+  const [transcriptStart, setTranscriptStart] = useState<number | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [loadingPodcasts, setLoadingPodcasts] = useState(true);
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
@@ -79,6 +89,10 @@ export default function PodcastExplorer() {
   const [copied, setCopied] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
   const podcastPickerRef = useRef<HTMLDivElement>(null);
+  const searchRequest = useRef<AbortController | null>(null);
+  const episodesRequest = useRef<AbortController | null>(null);
+  const transcriptRequest = useRef<AbortController | null>(null);
+  const matchedSegment = useRef<HTMLElement>(null);
 
   useEffect(() => {
     api<{ podcasts: Podcast[] }>("podcasts")
@@ -117,39 +131,65 @@ export default function PodcastExplorer() {
     return payload.transcript.segments.map((segment, index) => ({ segment, index }))
       .filter(({ segment }) => !query || `${segment.speaker ?? ""} ${segment.text}`.toLowerCase().includes(query));
   }, [payload, transcriptQuery]);
-  const sourceOptions = selected?.transcript_sources ?? [];
+  const fullTranscript = payload?.podcast.full_transcripts !== false;
+  const sourceOptions = fullTranscript ? (payload?.episode.transcript_sources ?? []) : [];
+  const matchedSegmentIndex = useMemo(() => {
+    if (!payload || transcriptStart === null) return -1;
+    const segments = payload.transcript.segments;
+    if (!segments.some(({ start, end }) => start > 0 || end > 0)) return -1;
+    const containing = segments.findIndex(({ start, end }) => start <= transcriptStart && transcriptStart < end);
+    return containing >= 0 ? containing : segments.findIndex(({ start }) => start >= transcriptStart);
+  }, [payload, transcriptStart]);
 
-  async function choosePodcast(item: Podcast) {
+  useEffect(() => {
+    if (activeTab === "lookup" && mobileStep === "transcript" && matchedSegmentIndex >= 0) {
+      matchedSegment.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeTab, mobileStep, payload, matchedSegmentIndex]);
+
+  async function choosePodcast(item: PodcastRef) {
+    episodesRequest.current?.abort();
+    transcriptRequest.current?.abort();
+    const request = new AbortController();
+    episodesRequest.current = request;
+    const { signal } = request;
     setMobileStep("episodes");
     setPodcast(item); setSelected(null); setPayload(null); setEpisodeQuery(""); setTranscriptQuery(""); setSource("");
-    setEpisodes([]); setNextOffset(null); setEpisodeError(""); setTranscriptError(""); setLoadingEpisodes(true);
+    setEpisodes([]); setNextOffset(null); setEpisodeError(""); setTranscriptError(""); setTranscriptStart(null);
+    setLoadingEpisodes(true); setLoadingTranscript(false); setLoadingMore(false);
     try {
-      const result = await api<{ episodes: Episode[]; next_offset: number | null }>(`podcasts/${encodeURIComponent(item.slug)}/episodes?limit=50&order=newest`);
-      setEpisodes(result.episodes); setNextOffset(result.next_offset);
-    } catch (err) { setEpisodeError((err as Error).message); }
-    finally { setLoadingEpisodes(false); }
+      const result = await api<{ episodes: Episode[]; next_offset: number | null }>(`podcasts/${encodeURIComponent(item.slug)}/episodes?limit=50&order=newest`, signal);
+      if (!signal.aborted) { setEpisodes(result.episodes); setNextOffset(result.next_offset); }
+    } catch (err) { if (!signal.aborted) setEpisodeError((err as Error).message); }
+    finally { if (!signal.aborted) setLoadingEpisodes(false); }
   }
 
   async function loadMore() {
     if (!podcast || nextOffset === null || loadingMore) return;
+    const signal = episodesRequest.current?.signal;
     setLoadingMore(true);
     try {
-      const result = await api<{ episodes: Episode[]; next_offset: number | null }>(`podcasts/${encodeURIComponent(podcast.slug)}/episodes?limit=50&order=newest&offset=${nextOffset}`);
-      setEpisodes((old) => [...old, ...result.episodes]); setNextOffset(result.next_offset);
-    } catch (err) { setEpisodeError((err as Error).message); }
-    finally { setLoadingMore(false); }
+      const result = await api<{ episodes: Episode[]; next_offset: number | null }>(`podcasts/${encodeURIComponent(podcast.slug)}/episodes?limit=50&order=newest&offset=${nextOffset}`, signal);
+      if (!signal?.aborted) { setEpisodes((old) => [...old, ...result.episodes]); setNextOffset(result.next_offset); }
+    } catch (err) { if (!signal?.aborted) setEpisodeError((err as Error).message); }
+    finally { if (!signal?.aborted) setLoadingMore(false); }
   }
 
-  async function openEpisode(item: Episode, requestedSource = "") {
-    if (!podcast) return;
+  async function openEpisode(show: PodcastRef, item: EpisodeRef, requestedSource = "", start: number | null = null) {
+    transcriptRequest.current?.abort();
+    const request = new AbortController();
+    transcriptRequest.current = request;
+    const { signal } = request;
     setMobileStep("transcript");
     setSelected(item); setPayload(null); setSource(requestedSource); setTranscriptQuery(""); setTranscriptError(""); setLoadingTranscript(true);
+    setTranscriptStart(start);
     try {
       const query = requestedSource ? `?source=${encodeURIComponent(requestedSource)}` : "";
-      const result = await api<TranscriptPayload>(`podcasts/${encodeURIComponent(podcast.slug)}/episodes/${encodeURIComponent(item.id)}/transcript${query}`);
+      const result = await api<TranscriptPayload>(`podcasts/${encodeURIComponent(show.slug)}/episodes/${encodeURIComponent(item.id)}/transcript${query}`, signal);
+      if (signal.aborted) return;
       setPayload(result);
-    } catch (err) { setTranscriptError((err as Error).message); }
-    finally { setLoadingTranscript(false); }
+    } catch (err) { if (!signal.aborted) setTranscriptError((err as Error).message); }
+    finally { if (!signal.aborted) setLoadingTranscript(false); }
   }
 
   async function copyTranscript() {
@@ -160,13 +200,70 @@ export default function PodcastExplorer() {
   }
 
   function submitPodcastSearch(event: FormEvent) { event.preventDefault(); searchInput.current?.focus(); }
-  function submitTranscriptSearch(event: FormEvent) { event.preventDefault(); setPodcastPickerOpen(false); setSearchSubmitted(true); }
+  function resetSearchResults() {
+    searchRequest.current?.abort();
+    setSearchState(null);
+  }
+
+  function changeSearchQuery(value: string) {
+    setSearchQuery(value);
+    resetSearchResults();
+  }
+
+  async function runSearch() {
+    const query = searchQuery.trim();
+    if (!query) return;
+    searchRequest.current?.abort();
+    setPodcastPickerOpen(false);
+    if ([...query].length > maxSearchCharacters) {
+      setSearchState({ status: "error", message: "Use 500 characters or fewer." });
+      return;
+    }
+    if (searchFrom && searchTo && searchFrom > searchTo) {
+      setSearchState({ status: "error", message: "The start date must be on or before the end date." });
+      return;
+    }
+
+    const params = new URLSearchParams({ q: query });
+    selectedPodcastSlugs.forEach((slug) => params.append("podcast", slug));
+    if (searchFrom) params.set("from", searchFrom);
+    if (searchTo) params.set("to", searchTo);
+
+    const request = new AbortController();
+    searchRequest.current = request;
+    const { signal } = request;
+    setSearchState({ status: "loading" });
+    try {
+      const data = await api<{ results: SearchResult[] }>(`search?${params}`, signal);
+      if (!Array.isArray(data?.results)) throw new Error("CastTrace returned an invalid search response.");
+      if (!signal.aborted) setSearchState({ status: "ready", results: data.results });
+    } catch (err) {
+      if (!signal.aborted) setSearchState({ status: "error", message: (err as Error).message });
+    }
+  }
+
+  function submitTranscriptSearch(event: FormEvent) {
+    event.preventDefault();
+    void runSearch();
+  }
+
+  function openSearchResult(result: SearchResult) {
+    const start = result.start > 0 || result.end > 0 ? result.start : null;
+    setActiveTab("lookup");
+    void choosePodcast(result.podcast);
+    void openEpisode(result.podcast, result.episode, "", start);
+  }
+
   function togglePodcastFilter(slug: string) {
-    setSelectedPodcastSlugs((current) => current.includes(slug) ? current.filter((item) => item !== slug) : [...current, slug]);
-    setSearchSubmitted(false);
+    setSelectedPodcastSlugs((current) => {
+      if (current.includes(slug)) return current.filter((item) => item !== slug);
+      return current.length < maxSearchPodcasts ? [...current, slug] : current;
+    });
+    resetSearchResults();
   }
   function clearSearchFilters() {
-    setSelectedPodcastSlugs([]); setSearchFrom(""); setSearchTo(""); setPodcastFilterQuery(""); setSearchSubmitted(false);
+    setSelectedPodcastSlugs([]); setSearchFrom(""); setSearchTo(""); setPodcastFilterQuery("");
+    resetSearchResults();
   }
 
   return <main className={`app-shell page-${activeTab}`}>
@@ -206,7 +303,7 @@ export default function PodcastExplorer() {
           {podcast ? <><div className="episode-toolbar"><p>Browse the latest episodes with transcripts.</p><label className="search-box episode-search"><span className="search-icon">⌕</span><input value={episodeQuery} onChange={(e) => setEpisodeQuery(e.target.value)} placeholder="Search episodes" aria-label="Search episodes" />{episodeQuery && <button type="button" className="clear-search" onClick={() => setEpisodeQuery("")} aria-label="Clear search">×</button>}</label></div>
             {episodeError && <div className="inline-error">{episodeError}</div>}
             <div className="episode-list">
-              {loadingEpisodes ? [1, 2, 3, 4].map((n) => <div className="skeleton episode-skeleton" key={n} />) : filteredEpisodes.length ? filteredEpisodes.map((item) => <button key={item.id} className={`episode-row ${selected?.id === item.id ? "is-selected" : ""}`} onClick={() => openEpisode(item)}><span className="episode-number">{String(item.number).padStart(2, "0")}</span><span className="episode-info"><strong>{item.title}</strong><small>{item.published_at ? new Date(item.published_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }) : "Release date unavailable"}<i />{item.word_count ? `${item.word_count.toLocaleString()} words` : "Transcript"}</small></span><span className="episode-arrow">↗</span></button>) : <div className="empty-state">{episodeQuery ? "No episodes match that search." : "No transcribed episodes found."}</div>}
+              {loadingEpisodes ? [1, 2, 3, 4].map((n) => <div className="skeleton episode-skeleton" key={n} />) : filteredEpisodes.length ? filteredEpisodes.map((item) => <button key={item.id} className={`episode-row ${selected?.id === item.id ? "is-selected" : ""}`} onClick={() => openEpisode(podcast, item)}><span className="episode-number">{String(item.number).padStart(2, "0")}</span><span className="episode-info"><strong>{item.title}</strong><small>{item.published_at ? new Date(item.published_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }) : "Release date unavailable"}<i />{item.word_count ? `${item.word_count.toLocaleString()} words` : "Transcript"}</small></span><span className="episode-arrow">↗</span></button>) : <div className="empty-state">{episodeQuery ? "No episodes match that search." : "No transcribed episodes found."}</div>}
               {!loadingEpisodes && nextOffset !== null && !episodeQuery && <button className="load-more" onClick={loadMore} disabled={loadingMore}>{loadingMore ? "Loading…" : "Load more episodes"}<span>↓</span></button>}
             </div></> : <div className="empty-prompt"><div className="prompt-icon"><Logo /></div><strong>Your next great conversation is here.</strong><p>Select a show to browse its episodes.</p><span className="prompt-step">← START WITH A PODCAST</span></div>}
         </section>
@@ -214,17 +311,17 @@ export default function PodcastExplorer() {
         <section className={`transcript-panel ${payload ? "has-transcript" : ""}`} aria-label="Episode transcript">
           <button className="mobile-back transcript-back" onClick={() => setMobileStep("episodes")} aria-label="Back to episodes"><span aria-hidden="true">‹</span> Episodes</button>
           {payload ? <>
-            <div className="transcript-topline"><span className="transcript-label"><span className="transcript-indicator" /> EPISODE TRANSCRIPT</span><button className="copy-button" onClick={copyTranscript}><span>{copied ? "✓" : "▢"}</span>{copied ? "Copied" : "Copy text"}</button></div>
+            <div className="transcript-topline"><span className="transcript-label"><span className="transcript-indicator" /> {fullTranscript ? "EPISODE TRANSCRIPT" : "TRANSCRIPT EXCERPT"}</span><button className="copy-button" onClick={copyTranscript}><span>{copied ? "✓" : "▢"}</span>{copied ? "Copied" : fullTranscript ? "Copy text" : "Copy excerpt"}</button></div>
             <h2 className="transcript-title">{payload.episode.title}</h2>
             <div className="transcript-byline"><span>{payload.podcast.title}</span><i />{payload.episode.published_at ? new Date(payload.episode.published_at).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }) : `Episode ${payload.episode.number}`}</div>
-            <div className="transcript-meta"><span><b>{payload.transcript.word_count.toLocaleString()}</b> words</span><span><b>{payload.transcript.segments.length.toLocaleString()}</b> segments</span><label className="source-select">{sourceOptions.length > 1 && <><span>Source</span><select value={source || payload.transcript.source} onChange={(e) => openEpisode(selected!, e.target.value)} aria-label="Transcript source">{sourceOptions.map((item) => <option key={item} value={item}>{prettySource(item)}</option>)}</select></>}</label></div>
-            <label className="search-box transcript-search"><span className="search-icon">⌕</span><input value={transcriptQuery} onChange={(e) => setTranscriptQuery(e.target.value)} placeholder="Search within this transcript" aria-label="Search within transcript" />{transcriptQuery && <span className="match-count">{matchingSegments.length} match{matchingSegments.length === 1 ? "" : "es"}</span>}</label>
+            <div className="transcript-meta"><span><b>{payload.transcript.word_count.toLocaleString()}</b> words</span><span><b>{payload.transcript.segments.length.toLocaleString()}</b> segments</span><label className="source-select">{sourceOptions.length > 1 && <><span>Source</span><select value={source || payload.transcript.source} onChange={(e) => openEpisode(payload.podcast, payload.episode, e.target.value)} aria-label="Transcript source">{sourceOptions.map((item) => <option key={item} value={item}>{prettySource(item)}</option>)}</select></>}</label></div>
+            <label className="search-box transcript-search"><span className="search-icon">⌕</span><input value={transcriptQuery} onChange={(e) => setTranscriptQuery(e.target.value)} placeholder={fullTranscript ? "Search within this transcript" : "Search within this excerpt"} aria-label={fullTranscript ? "Search within transcript" : "Search within excerpt"} />{transcriptQuery && <span className="match-count">{matchingSegments.length} match{matchingSegments.length === 1 ? "" : "es"}</span>}</label>
             {transcriptError && <div className="inline-error">{transcriptError}</div>}
             <div className="transcript-scroll">
-              {matchingSegments.length ? matchingSegments.map(({ segment, index }) => <article className="segment" key={`${index}-${segment.start}`}><span className="segment-time">{clock(segment.start)}</span><div className="segment-copy">{segment.speaker && <span className="speaker-name">{segment.speaker}</span>}<p>{segment.text}</p></div></article>) : <div className="empty-state transcript-empty">No transcript lines match “{transcriptQuery}”.</div>}
+              {matchingSegments.length ? matchingSegments.map(({ segment, index }) => <article className={`segment ${index === matchedSegmentIndex ? "segment-match" : ""}`} ref={index === matchedSegmentIndex ? matchedSegment : undefined} key={`${index}-${segment.start}`}><span className="segment-time">{clock(segment.start)}</span><div className="segment-copy">{segment.speaker && <span className="speaker-name">{segment.speaker}</span>}<p>{segment.text}</p></div></article>) : <div className="empty-state transcript-empty">{transcriptQuery.trim() ? `No lines match “${transcriptQuery}”.` : fullTranscript ? "No transcript text is available." : "No excerpt text is available."}</div>}
             </div>
             <div className="transcript-footnote"><span>✳</span> Transcript by <b>{prettySource(payload.transcript.source)}</b></div>
-          </> : loadingTranscript ? <div className="transcript-loading"><div className="loading-orbit"><Logo /></div><strong>Opening the conversation…</strong><span>Loading transcript</span></div> : transcriptError ? <div className="empty-prompt"><div className="prompt-icon warning-icon">!</div><strong>Transcript unavailable</strong><p>{transcriptError}</p>{selected && <button className="retry-button" onClick={() => openEpisode(selected)}>Try again</button>}</div> : <div className="empty-prompt transcript-placeholder"><div className="page-icon"><span /><span /><span /><span /></div><strong>The conversation, in full.</strong><p>Choose an episode to read its transcript.</p><span className="prompt-step">SELECT AN EPISODE TO BEGIN →</span></div>}
+          </> : loadingTranscript ? <div className="transcript-loading"><div className="loading-orbit"><Logo /></div><strong>Opening the conversation…</strong><span>Loading transcript</span></div> : transcriptError ? <div className="empty-prompt"><div className="prompt-icon warning-icon">!</div><strong>Transcript unavailable</strong><p>{transcriptError}</p>{podcast && selected && <button className="retry-button" onClick={() => openEpisode(podcast, selected, source, transcriptStart)}>Try again</button>}</div> : <div className="empty-prompt transcript-placeholder"><div className="page-icon"><span /><span /><span /><span /></div><strong>The conversation, in full.</strong><p>Choose an episode to read its transcript.</p><span className="prompt-step">SELECT AN EPISODE TO BEGIN →</span></div>}
         </section>
       </div>
     </section>}
@@ -233,15 +330,15 @@ export default function PodcastExplorer() {
       <div className="search-page-inner">
         <div className="search-page-heading">
           <span className="section-kicker">SEARCH THE CONVERSATION</span>
-          <h2>Find a moment in any conversation</h2>
-          <p>Ask a question across the transcript library. All podcasts are included by default.</p>
+          <h2>Find a moment in a conversation</h2>
+          <p>Ask a question across searchable transcripts, or narrow it by podcast and date.</p>
         </div>
 
         <form className="search-composer" onSubmit={submitTranscriptSearch}>
           <span className="search-icon" aria-hidden="true">⌕</span>
-          <input required value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchSubmitted(false); }} placeholder="Ask a question about something said in a podcast…" aria-label="Ask a question across podcast transcripts" />
-          {searchQuery && <button type="button" className="clear-search" onClick={() => { setSearchQuery(""); setSearchSubmitted(false); }} aria-label="Clear question">×</button>}
-          <button className="search-submit" type="submit" aria-label="Search transcripts"><span aria-hidden="true">→</span><span className="search-submit-label">Search</span></button>
+          <input required value={searchQuery} onChange={(event) => changeSearchQuery(event.target.value)} placeholder="Ask a question about something said in a podcast…" aria-label="Ask a question across podcast transcripts" />
+          {searchQuery && <button type="button" className="clear-search" onClick={() => changeSearchQuery("")} aria-label="Clear question">×</button>}
+          <button className="search-submit" type="submit" disabled={!searchQuery.trim() || searchState?.status === "loading"} aria-label="Search transcripts"><span aria-hidden="true">→</span><span className="search-submit-label">Search</span></button>
         </form>
 
         <div className={`search-filters ${searchFiltersOpen ? "is-open" : ""}`}>
@@ -267,41 +364,55 @@ export default function PodcastExplorer() {
                   <p className="picker-help">Choose one or more shows</p>
                   <div className="podcast-filter-list">
                     {loadingPodcasts ? <div className="empty-state">Loading podcasts…</div> : filteredFilterPodcasts.length ? filteredFilterPodcasts.map((item) => <label className="podcast-filter-option" key={item.slug}>
-                      <input type="checkbox" checked={selectedPodcastSlugs.includes(item.slug)} onChange={() => togglePodcastFilter(item.slug)} />
+                      <input type="checkbox" checked={selectedPodcastSlugs.includes(item.slug)} disabled={selectedPodcastSlugs.length >= maxSearchPodcasts && !selectedPodcastSlugs.includes(item.slug)} onChange={() => togglePodcastFilter(item.slug)} />
                       <span className="podcast-filter-name">{item.title}</span>
                       <small>{item.transcribed_episodes.toLocaleString()} transcripts</small>
                     </label>) : <div className="empty-state">No podcasts match that search.</div>}
                   </div>
-                  <div className="picker-count">Showing {filteredFilterPodcasts.length} of {podcasts.length} podcasts</div>
+                  <div className="picker-count">{selectedPodcastSlugs.length === maxSearchPodcasts ? "25 podcasts selected. Deselect one to add another." : `Showing ${filteredFilterPodcasts.length} of ${podcasts.length} podcasts`}</div>
                 </div>}
               </div>
             </div>
             <div className="filter-field date-filter-field">
               <label>Date range</label>
               <div className="date-inputs">
-                <label className="date-input"><span>From</span><input type="date" aria-label="Search episodes from this date" value={searchFrom} onChange={(event) => { setSearchFrom(event.target.value); setSearchSubmitted(false); }} /></label>
-                <label className="date-input"><span>To</span><input type="date" aria-label="Search episodes through this date" value={searchTo} onChange={(event) => { setSearchTo(event.target.value); setSearchSubmitted(false); }} /></label>
+                <label className="date-input"><span>From</span><input type="date" aria-label="Search episodes from this date" value={searchFrom} onChange={(event) => { setSearchFrom(event.target.value); resetSearchResults(); }} /></label>
+                <label className="date-input"><span>To</span><input type="date" aria-label="Search episodes through this date" value={searchTo} onChange={(event) => { setSearchTo(event.target.value); resetSearchResults(); }} /></label>
               </div>
             </div>
             <p className="filter-range-help">Leave blank to search all podcasts and dates. A single date sets only that side of the range.</p>
           </div>}
         </div>
 
-        {searchSubmitted && <section className="search-results-preview" aria-label="Example search results">
-          <div className="search-results-heading"><div><span className="section-kicker">DEMO DATA</span><h3>Example matches</h3></div><span className="search-result-count">3 matches</span></div>
-          <div className="search-coming-soon" role="status">
-            <span className="coming-soon-badge">COMING SOON</span>
-            <div><strong>Full search is coming soon.</strong><p>These sample results show how relevant transcript passages will appear.</p></div>
-          </div>
-          <div className="search-results-list">
-            {searchDemoResults.map((result) => <article className="search-result-row" key={`${result.podcastName}-${result.episodeName}`}>
-              <span className="search-result-podcast">{result.podcastName}</span>
-              <h4>{result.episodeName}</h4>
-              <div className="search-result-meta"><span>{result.publishedAt}</span><i /> <span>{result.timestamp}</span></div>
-              <p>{result.matchingText}</p>
-              <span className="search-result-link" aria-disabled="true">Open transcript <span aria-hidden="true">↗</span></span>
-            </article>)}
-          </div>
+        {searchState && <section className="search-results" aria-label="Search results" aria-busy={searchState.status === "loading"}>
+          {searchState.status === "loading" && <p className="empty-state" role="status">Searching transcripts…</p>}
+          {searchState.status === "error" && <div className="notice error-notice" role="alert"><span aria-hidden="true">!</span><div><strong>We couldn’t complete the search.</strong><p>{searchState.message}</p></div></div>}
+          {searchState.status === "ready" && <>
+            <div className="search-results-heading">
+              <h3>Matching passages</h3>
+              <span className="search-result-count" role="status">{searchState.results.length} {searchState.results.length === 1 ? "match" : "matches"}</span>
+            </div>
+            {searchState.results.length ? <div className="search-results-list">
+              {searchState.results.map((result, index) => {
+                const date = result.episode.published_at
+                  ? new Date(result.episode.published_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })
+                  : null;
+                const timestamp = result.start > 0 || result.end > 0 ? clock(result.start) : null;
+                return <article className="search-result-row" key={`${result.podcast.slug}-${result.episode.id}-${result.start}-${index}`}>
+                  <span className="search-result-podcast">{result.podcast.title || result.podcast.slug}</span>
+                  <h4>{result.episode.title}</h4>
+                  {(date || timestamp) && <div className="search-result-meta">
+                    {date && <span>{date}</span>}{date && timestamp && <i aria-hidden="true" />}
+                    {timestamp && <span>{timestamp}{result.end > result.start ? `–${clock(result.end)}` : ""}</span>}
+                  </div>}
+                  <p>{result.text.replace(/^(?:SPEAKER[_ -]\d+|Speaker):/gim, "Unknown speaker:")}</p>
+                  <button type="button" className="search-result-link" aria-label={`Open transcript for ${result.episode.title}${timestamp ? ` at ${timestamp}` : ""}`} onClick={() => openSearchResult(result)}>
+                    Open transcript <span aria-hidden="true">↗</span>
+                  </button>
+                </article>;
+              })}
+            </div> : <p className="empty-state">No matching passages. Try a different question or broaden the filters.</p>}
+          </>}
         </section>}
       </div>
     </section>}
