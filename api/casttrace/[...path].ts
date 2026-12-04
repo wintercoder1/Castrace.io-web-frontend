@@ -12,11 +12,6 @@ function allowedPath(parts: string[]) {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  if (req.method !== "GET" && req.method !== "HEAD") {
-    res.setHeader("Allow", "GET, HEAD");
-    return res.status(405).json({ error: { code: "method_not_allowed", message: "Only GET and HEAD are supported." } });
-  }
-
   const incoming = new URL(req.url ?? "/", "http://localhost");
   const pathFromUrl = incoming.pathname
     .replace(/^\/api\/casttrace(?:\/|$)/, "")
@@ -31,8 +26,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   } catch {
     return res.status(404).json({ error: { code: "not_found", message: "Unknown API path." } });
   }
-  if (!allowedPath(parts)) {
+  const submission = parts.length === 1 && ["feedback", "podcast-requests"].includes(parts[0]);
+  if (!submission && !allowedPath(parts)) {
     return res.status(404).json({ error: { code: "not_found", message: "Unknown API path." } });
+  }
+
+  const methods = submission ? ["POST"] : ["GET", "HEAD"];
+  if (!methods.includes(req.method ?? "")) {
+    res.setHeader("Allow", methods.join(", "));
+    return res.status(405).json({ error: { code: "method_not_allowed", message: "Unsupported request method." } });
   }
 
   const apiKey = process.env.CASTTRACE_API_KEY;
@@ -45,11 +47,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (key !== "path") upstreamUrl.searchParams.append(key, value);
   });
   const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
+  let body: string | undefined;
   const etag = req.headers["if-none-match"];
   if (typeof etag === "string") headers["If-None-Match"] = etag;
 
+  if (submission) {
+    if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      return res.status(415).json({ error: { code: "unsupported_media_type", message: "Send JSON." } });
+    }
+    const maxBytes = 16 * 1024;
+    if (Number(req.headers["content-length"]) > maxBytes) {
+      return res.status(413).json({ error: { code: "body_too_large", message: "Submission exceeds 16 KB." } });
+    }
+    try {
+      const value = req.body;
+      if (!value || typeof value !== "object" || Array.isArray(value) || Buffer.isBuffer(value)) throw new Error();
+      body = JSON.stringify(value);
+    } catch {
+      return res.status(400).json({ error: { code: "bad_body", message: "Send one JSON object." } });
+    }
+    if (Buffer.byteLength(body) > maxBytes) {
+      return res.status(413).json({ error: { code: "body_too_large", message: "Submission exceeds 16 KB." } });
+    }
+    headers["Content-Type"] = "application/json";
+    const forwarded = req.headers["x-forwarded-for"];
+    const visitor = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0].trim();
+    if (visitor) headers["X-CastTrace-User-IP"] = visitor;
+  }
+
   try {
-    const upstream = await fetch(upstreamUrl, { method: req.method, headers });
+    const upstream = await fetch(upstreamUrl, { method: req.method, headers, body });
     res.status(upstream.status);
     for (const name of ["content-type", "etag", "cache-control", "retry-after"]) {
       const value = upstream.headers.get(name);
